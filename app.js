@@ -1175,12 +1175,14 @@
       if (!phone || !vv) { st.textContent = ''; return; }
       const z = Math.max(1, Math.min(4, vv.width / sw));          // كم مرة الصفحة مصغّرة
       const m = 6 * z;
+      // zoom بدل transform: المتصفح يرسم الخط بحجمه الحقيقي فيبقى حاداً (transform يمطّ صورة صغيرة فتتضبب)
+      const px = v => (v / z) + 'px!important';
       const css = (dx, dy, lx, ly) =>
-        '.panel{animation:none!important;transform:scale(' + z + ');transform-origin:0 0;right:auto!important;bottom:auto!important;' +
-        'left:' + (vv.offsetLeft + m + dx) + 'px!important;top:' + (vv.offsetTop + m + dy) + 'px!important;' +
-        'width:' + ((vv.width - 2 * m) / z) + 'px!important;max-width:none!important;height:' + ((vv.height - 2 * m) / z) + 'px!important}' +
-        '.launcher{transform:scale(' + z + ');transform-origin:0 100%;right:auto!important;' +
-        'left:' + (vv.offsetLeft + 12 * z + lx) + 'px!important;bottom:auto!important;top:' + (vv.offsetTop + vv.height - 70 * z + ly) + 'px!important}';
+        '.panel{animation:none!important;transform:none!important;zoom:' + z + ';right:auto!important;bottom:auto!important;' +
+        'left:' + px(vv.offsetLeft + m + dx) + ';top:' + px(vv.offsetTop + m + dy) + ';' +
+        'width:' + px(vv.width - 2 * m) + ';max-width:none!important;height:' + px(vv.height - 2 * m) + '}' +
+        '.launcher{transform:none!important;zoom:' + z + ';right:auto!important;bottom:auto!important;' +
+        'left:' + px(vv.offsetLeft + 12 * z + lx) + ';top:' + px(vv.offsetTop + vv.height - 70 * z + ly) + '}';
       st.textContent = css(0, 0, 0, 0);
       // صفحات اليمين لليسار تزيح العناصر الثابتة؛ نقيس ونصحح
       const p = sr.querySelector('.panel'), l = sr.querySelector('.launcher');
