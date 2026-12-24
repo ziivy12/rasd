@@ -79,6 +79,12 @@
     return n > 0 && n <= 100 ? n : null;
   }
 
+  // اسم طالب بالإنجليزية: 3 كلمات فأكثر، حروف فقط، وليس عنوان عمود
+  const LATIN_HDR = /\b(name|total|test|tests|exam|class|speaking|reading|writing|listening|grammar|vocabulary|assessment|semester|can|and|understand|write|average|teacher|school|subject|grade|marks?|student|sign(ature)?)\b/i;
+  function isLatinName(t) {
+    return /^[A-Za-z][A-Za-z'’‘`´.\- ]+$/.test(t.replace(/^['’‘`´]/, '')) && t.split(/[ \-]+/).length >= 3 && !LATIN_HDR.test(t);
+  }
+
   // صف طالب = فيه رقم طويل، أو اسم من 3 كلمات ومعه درجة رقمية (العناوين والترويسة لا تنطبق)
   function isStudentLike(row) {
     if (row.some(c => normNumber(c).length >= 8)) return true;
@@ -86,6 +92,7 @@
     if (row.some(c => /[:：]|استمار|كشف|سجل|الشعب[هة]|الصف/.test(cleanText(c)) && /[ء-ي]/.test(cleanText(c)))) return false;
     const hasName = row.some(c => {
       const t = cleanText(c);
+      if (isLatinName(t)) return true;
       return /[ء-ي]/.test(t) && t.split(' ').length >= 3 && t.split(' ').length <= 9 && !/[()]/.test(t) &&
         !FOOTER_NAME.test(normName(t)) && !NAME_H.test(t) && !TOTAL_H.test(t) && !IGNORE_H.test(t);
     });
@@ -184,7 +191,7 @@
         s.nonEmpty++;
         if (normNumber(v).length >= 8) s.longDigits++;
         else if (parseScore(v).value != null) s.numeric++;
-        if (/[ء-ي]/.test(t) && t.split(' ').length >= 2 && parseScore(v).value == null) s.multiWord++;
+        if ((/[ء-ي]/.test(t) && t.split(' ').length >= 2 && parseScore(v).value == null) || isLatinName(t)) s.multiWord++;
       }
       stat[c] = s;
     }
@@ -249,7 +256,31 @@
     // 6ب) أعمدة تفصيلية: 2-4 أعمدة متجاورة مجموعها = العمود الذي بعدها (مثل L + R = Short Test 1)
     //     تُستبعد حتى لا تُحسب مرتين
     const subParts = [];
-    {
+    // عمود مجموع عظماه = عظمى البوابة، ويساوي كل الأعمدة التي قبله: لا يُستبعد أي عمود منها
+    const goodSum = (tc, comps) => {
+      let n = 0, ok = 0;
+      for (const r of studentRows) {
+        const t = parseScore(cell(r, tc)).value, vs = rowsNum(r, comps);
+        if (t == null || vs.some(v => v == null)) continue;
+        n++; if (Math.abs(r2(vs.reduce((a, b) => a + b, 0)) - t) < 0.005) ok++;
+      }
+      return n >= 2 && ok >= 0.9 * n;
+    };
+    const fits = scoreCols.filter(c => TOTAL_H.test(labels[c]) && colMax(c) === PMAX);
+    const fit = fits.length === 1 ? fits[0] : -1;
+    let fitComps = null;
+    if (fit >= 0) {
+      const before = scoreCols.filter(c => c < fit);
+      const prevT = before.filter(c => TOTAL_H.test(labels[c])).pop();
+      const run = before.filter(c => (prevT == null || c > prevT));
+      if (run.length && goodSum(fit, run)) fitComps = run;
+      else {
+        const tots = before.filter(c => TOTAL_H.test(labels[c]));
+        if (tots.length >= 2 && goodSum(fit, tots)) fitComps = tots;
+      }
+    }
+    const fitRun = !!fitComps && !fitComps.some(c => TOTAL_H.test(labels[c]));
+    if (!fitRun) {
       const cols = scoreCols.slice();
       const drop = new Set();
       for (let yi = 0; yi < cols.length; yi++) {
@@ -309,7 +340,8 @@
     const hasFrac = c => studentRows.some(r => { const v = parseScore(cell(r, c)).value; return v != null && Math.abs(v - Math.round(v)) > 1e-9; });
     let named = scoreCols.filter(c => TOTAL_H.test(labels[c]));
     if (named.some(c => !hasFrac(c))) named = named.filter(c => !hasFrac(c));
-    if (named.length === 1) totalCol = named[0];
+    if (fit >= 0 && named.length > 1 && !hasFrac(fit)) { totalCol = fit; leftComps = fitComps || []; }
+    else if (named.length === 1) totalCol = named[0];
     else if (named.length > 1) {
       // مجاميع متداخلة: كل مجموع فرعي يستهلك الأعمدة التي قبله، والمجموع الكلي = مجموع ما تبقى
       const good = m => m.complete >= 2 && m.ok >= 0.9 * m.complete;
@@ -400,7 +432,7 @@
         if (p.empty) row.empty = true;
         else if (p.bad != null) err('قيمة غير رقمية في «' + lab(st.totalCol) + '»: "' + p.bad + '"');
         else {
-          row.value = p.value;
+          row.value = p.value; row.colMax = an.colMax(st.totalCol); row.colLabel = lab(st.totalCol);
           if (st.crossCheck && comps.length) {
             const bad = comps.filter(x => x.p.bad != null);
             const miss = comps.filter(x => x.p.empty);
@@ -469,7 +501,115 @@
     if (!oneWord && !shortInLong) return 0;
     return l * 10 - (mx - l);
   }
+  /* ---- اسم إنجليزي مقابل اسم عربي: مقارنة بالنطق حرفاً حرفاً ----
+     كل حرف عربي له كتابات إنجليزية مقبولة وكلفة لكل منها (0 = مطابق تماماً) */
+  const isLatin = s => /[A-Za-z]/.test(s) && !/[ء-ي]/.test(s);
+  const isArabic = s => /[ء-ي]/.test(s);
+  const V0 = { a: 0, e: 0, i: 0, o: 0, u: 0 };
+  const SND = {
+    'ا': { a: 0, e: 0, i: .1, o: .1, u: .05, '': .2 }, 'ع': Object.assign({ '': 0 }, V0), 'ء': Object.assign({ '': 0 }, V0),
+    'ب': { b: 0, p: .1 }, 'ت': { t: 0 }, 'ث': { th: 0, t: .3, s: .5 }, 'ج': { j: 0, g: .1, dj: 0 }, 'ح': { h: 0 },
+    'خ': { kh: 0, k: .4, h: .5 }, 'د': { d: 0 }, 'ذ': { dh: 0, th: 0, d: .2, z: .2 }, 'ر': { r: 0 }, 'ز': { z: 0 },
+    'س': { s: 0, sh: .4, c: .3 }, 'ش': { sh: 0, ch: .1, s: .4 }, 'ص': { s: 0 }, 'ض': { dh: 0, d: 0, z: .4 }, 'ط': { t: 0 },
+    'ظ': { dh: 0, z: 0, th: 0, d: .2 }, 'غ': { gh: 0, g: .1, q: .5 }, 'ف': { f: 0, ph: 0, v: .1 }, 'ق': { q: 0, k: 0, g: .1, gh: .3 },
+    'ك': { k: 0, c: 0, q: .3 }, 'ل': { l: 0 }, 'م': { m: 0 }, 'ن': { n: 0 }, 'ه': { h: 0, '': .3 },
+    'و': { w: 0, u: 0, o: 0, ou: 0, uo: .1, v: .1, '': .6 }, 'ي': { y: 0, i: 0, e: 0, ei: 0, ai: 0, ie: 0, ee: 0, '': .6 },
+  };
+  const INS = { a: .1, e: .1, i: .2, o: .15, u: .15, y: .5, w: .5, h: .5 };       // حرف زائد في الإنجليزي (حركات)
+  const undouble = s => s.replace(/(.)\1+/g, '$1');
+  const sndMemo = new Map();
+  function soundSim(ar, la) {
+    const key = ar + '|' + la;
+    let v = sndMemo.get(key);
+    if (v == null) {
+      v = rawSim(ar, la);
+      // «ال» التعريف: تُقارن الكلمتان بدونها أيضاً
+      if (/^ال..../.test(ar) && /^al.../.test(la)) v = Math.max(v, rawSim(ar.slice(2), la.slice(2)));
+      sndMemo.set(key, v);
+    }
+    return v;
+  }
+  function rawSim(ar, la) {
+    if (ar === 'محمد' && /^(md|mohd|muhd|mhd)$/.test(la)) return .8;
+    const a = undouble(ar), b = undouble(la), n = a.length, m = b.length;
+    const D = Array.from({ length: n + 1 }, () => Array(m + 1).fill(Infinity));
+    D[0][0] = 0;
+    for (let i = 0; i <= n; i++) for (let j = 0; j <= m; j++) {
+      const d = D[i][j]; if (d === Infinity) continue;
+      if (j < m) {                                                // حرف إنجليزي زائد
+        let c = INS[b[j]] == null ? 1 : INS[b[j]];
+        if (j === 0 && 'aeiou'.includes(b[0])) c = .8;            // حركة في أول الكلمة ليست زائدة (AHMED ليست حمد)
+        if (d + c < D[i][j + 1]) D[i][j + 1] = d + c;
+      }
+      if (i < n) {
+        const map = SND[a[i]] || {}, last = i === n - 1;
+        const skip = i === 0 && a[0] === 'ا' ? .8 : map[''] == null ? 1 : last && a[i] === 'ه' ? 0 : map[''];
+        if (d + skip < D[i + 1][j]) D[i + 1][j] = d + skip;
+        for (const L in map) if (L && b.startsWith(L, j) && d + map[L] < D[i + 1][j + L.length]) D[i + 1][j + L.length] = d + map[L];
+        if (last && (a[i] === 'ي' || a[i] === 'ه') && b[j] === 'a' && d < D[i + 1][j + 1]) D[i + 1][j + 1] = d;     // عيسى = ISSA
+        if (j < m && d + 1 < D[i + 1][j + 1]) D[i + 1][j + 1] = d + 1;
+      }
+    }
+    const cons = a.replace(/[اعءوي]/g, '').length + .5 * a.replace(/[^اعءوي]/g, '').length;
+    return Math.max(0, 1 - D[n][m] / Math.max(2, cons));
+  }
+  function latinTokens(s) {
+    const t = cleanText(s).toLowerCase().replace(/['’‘`´.]/g, '').replace(/[^a-z]+/g, ' ').trim().split(' ')
+      .filter(x => x && !/^(bin|bint|ibn)$/.test(x));
+    const out = [];
+    for (let i = 0; i < t.length; i++) {
+      if (/^(al|el)$/.test(t[i]) && i + 1 < t.length) { out.push('al' + t[++i]); }
+      else out.push(t[i]);
+    }
+    return out;
+  }
+  const MIN_WORD = .6;
+  /* محاذاة كلمات الاسمين بالترتيب. كلمة عربية = كلمة إنجليزية أو كلمتان (ABDUL AZIZ = عبدالعزيز) */
+  function crossAlign(arName, laName) {
+    const A = normName(arName).split(' '), B = latinTokens(laName), n = A.length, m = B.length;
+    const D = Array.from({ length: n + 1 }, () => Array(m + 1).fill(null));
+    D[0][0] = { v: 0, p: [] };
+    const put = (i, j, v, p) => { if (!D[i][j] || v > D[i][j].v + 1e-12) D[i][j] = { v, p }; };
+    for (let i = 0; i <= n; i++) for (let j = 0; j <= m; j++) {
+      const c = D[i][j]; if (!c) continue;
+      if (i < n) put(i + 1, j, c.v - .3, c.p);
+      if (j < m) put(i, j + 1, c.v - .5, c.p);
+      for (let k = 1; k <= 2 && i < n && j + k <= m; k++) {
+        const sim = soundSim(A[i], B.slice(j, j + k).join(''));
+        if (sim >= MIN_WORD) put(i + 1, j + k, c.v + sim, c.p.concat({ i, j, k, sim }));
+      }
+    }
+    const { v, p } = D[n][m];
+    const used = p.reduce((x, q) => x + q.k, 0), f = p[0], l = p[p.length - 1];
+    const gapA = n - p.length, gapL = m - used, min = p.length ? Math.min(...p.map(q => q.sim)) : 0;
+    const first = f && f.i === 0 && f.j === 0 ? f.sim : 0;
+    const lastSim = l && l.i === n - 1 && l.j + l.k === m ? l.sim : 0;
+    let level = 0;                                                // 0 لا يطابق، 1 يحتاج تأكيد، 2 مؤكد
+    if (first >= .7 && ((p.length >= 3 && gapA + gapL <= 2 && gapL <= 1) || (p.length >= 4 && gapA + gapL <= 3))) level = 1;
+    if (level && first >= .88 && lastSim >= .75 && min >= .7 && gapL === 0 && gapA <= 1 && p.length >= 4) level = 2;
+    return { v, level };
+  }
+  const MARGIN = .35;
+  /* لكل اسم إنجليزي في الملف: الطالب العربي الأقرب، بشرط ألا ينافسه طالب آخر ولا يأخذه اسم آخر أقرب */
+  function crossMatch(names, students) {
+    const M = names.map(nm => students.map(s => (isLatin(nm) && isArabic(s.name) ? crossAlign(s.name, nm) : null)));
+    return names.map((nm, r) => {
+      if (!isLatin(nm)) return null;
+      const c = M[r].map((o, k) => ({ o, k })).filter(x => x.o).sort((p, q) => q.o.v - p.o.v);
+      if (!c.length || !c[0].o.level) return { none: true };
+      const b = c[0], close = c.filter(x => x !== b && x.o.v > b.o.v - MARGIN);
+      if (close.length) return { ambiguous: [b].concat(close).map(x => students[x.k]) };
+      const rival = M.findIndex((row, q) => q !== r && row[b.k] && row[b.k].v > b.o.v - MARGIN);
+      if (rival >= 0) return M[rival][b.k].v > b.o.v + MARGIN ? { none: true } : { rival: names[rival], s: students[b.k] };
+      return { s: students[b.k], sure: b.o.level === 2 };
+    });
+  }
+
   function nameRelation(x, y) {
+    if (isLatin(x) !== isLatin(y) && (isArabic(x) || isArabic(y))) {
+      const lv = isLatin(x) ? crossAlign(y, x).level : crossAlign(x, y).level;
+      return lv === 2 ? 'exact' : lv ? 'partial' : 'none';
+    }
     const sc = nameScore(x, y);
     return sc >= 99 ? 'exact' : sc > 0 ? 'partial' : 'none';
   }
@@ -501,7 +641,8 @@
     }
     // إذا لا يوجد أي رقم في الملف يطابق أرقام البوابة (مثلاً الرقم المدني بدل رقم الطالب) نتجاهل عمود الرقم
     const numberIgnored = excelRows.some(r => r.number) && !excelRows.some(r => r.number && byNumber.has(r.number));
-    const rows = excelRows.map(er0 => {
+    const cross = crossMatch(excelRows.map(r => r.name || ''), students);
+    const rows = excelRows.map((er0, idx) => {
       const er = numberIgnored ? Object.assign({}, er0, { number: '' }) : er0;
       const row = Object.assign({}, er, { issues: er.issues.slice(), student: null, input: null, matchType: null, status: null, replace: null, needsConfirm: false });
       const err = m => row.issues.push({ level: 'error', msg: m });
@@ -524,6 +665,14 @@
           if (er.number) warn('الرقم في الملف (' + er.rawNumber + ') غير موجود، تمت المطابقة بالاسم الكامل');
         } else if (exact.length > 1) {
           err('يوجد أكثر من طالب بنفس الاسم في البوابة، أضف رقم الطالب في الملف');
+        } else if (cross[idx] && students.some(x => isArabic(x.name))) {
+          const cm = cross[idx];
+          if (cm.rival) err('اسمان في الملف قريبان من نفس الطالب (' + cm.s.name + '): ' + er.name + ' و ' + cm.rival);
+          else if (cm.ambiguous) err('الاسم يطابق أكثر من طالب: ' + cm.ambiguous.map(x => x.name).join('، '));
+          else if (cm.s) {
+            s = cm.s; row.matchType = cm.sure ? 'name' : 'partial';
+            if (!cm.sure) { row.needsConfirm = true; warn('الاسم قريب لكنه غير مطابق تماماً. تأكد أن ' + er.name + ' هو ' + s.name); }
+          } else err('لم أجد طالباً في صفحة البوابة يطابق هذا الاسم');
         } else if (k) {
           const bm = bestByName(er.name, students);
           if (bm.s) {
@@ -542,6 +691,7 @@
           row.input = ch.input;
           if (ch.input.disabled) err('خانة الدرجة مقفلة في البوابة');
           if (ch.input.max == null) err('تعذّرت قراءة الدرجة العظمى من البوابة لهذا الطالب');
+          if (row.colMax != null && ch.input.max != null && row.colMax !== ch.input.max) err('عمود «' + row.colLabel + '» من ' + row.colMax + ' ودرجة البوابة من ' + ch.input.max + '، اختر العمود الصحيح');
           if (row.value != null && ch.input.max != null && row.value > ch.input.max + 1e-9) err('الدرجة ' + row.value + ' أكبر من الدرجة العظمى ' + ch.input.max);
           const cur = parseScore(ch.input.current);
           if (row.value != null && cur.value != null) {
@@ -590,7 +740,7 @@
   }
 
   const api = { toLatin, cleanText, normName, normNumber, parseScore, parseHeaderMax, analyze, defaultSettings,
-    compute, plan, fillable, nameRelation, formatValue, colLetter, r2 };
+    compute, plan, fillable, nameRelation, crossMatch, crossAlign, soundSim, latinTokens, formatValue, colLetter, r2 };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.RasdCore = api;
 })(typeof self !== 'undefined' ? self : this);
@@ -620,6 +770,7 @@
   if (!C || !isMarksPage()) return;
   window.__rasdLoaded = true;
 
+  const VER = '1.2.0';
   const TTL = 12 * 3600 * 1000;
   const K_FILE = 'rasd_file', K_FILL = 'rasd_fill', K_UI = 'rasd_ui';
   const store = {
@@ -912,7 +1063,7 @@
       stat('ok', c.ok + c.warn, 'جاهز') + stat('same', c.same, 'مُدخل مسبقاً') +
       stat('err', c.error, 'أخطاء') + stat('empty', c.empty, 'فارغ') + stat('miss', c.missing, 'ليس في الملف') + '</div>';
     if (p.numberIgnored && state.st.numberCol >= 0) h += '<p class="mode-i">عمود «' + esc(state.an.labels[state.st.numberCol]) + '» لا يطابق أرقام الطلاب في البوابة، فتمت المطابقة بالاسم الكامل.</p>';
-    if (c.confirm) h += '<label class="ck confirm-ck"><input type="checkbox" data-accept-partial' + (state.acceptPartial ? ' checked' : '') + '>اعتمد ' + c.confirm + ' مطابقة جزئية للأسماء (راجعها بالأسفل)</label>';
+    if (c.confirm) h += '<label class="ck confirm-ck"><input type="checkbox" data-accept-partial' + (state.acceptPartial ? ' checked' : '') + '>راجعت الأسماء القريبة (' + c.confirm + ') وأعتمدها. تجدها في «تحتاج انتباه»</label>';
     const issues = p.rows.filter(r => r.status !== 'ok' && r.status !== 'same').length + p.missing.length;
     h += '<div class="tabs"><button class="' + (state.filter === 'all' ? 'on' : '') + '" data-filter="all">الكل (' + p.rows.length + ')</button>' +
       '<button class="' + (state.filter === 'issues' ? 'on' : '') + '" data-filter="issues">تحتاج انتباه (' + issues + ')</button></div>';
@@ -940,7 +1091,7 @@
     const p = state.plan; if (!p) return [];
     const b = [];
     if (p.counts.error) b.push(p.counts.error + ' طالب فيه خطأ لن يُدخل');
-    if (p.counts.confirm && !state.acceptPartial) b.push(p.counts.confirm + ' مطابقة جزئية غير معتمدة لن تُدخل');
+    if (p.counts.confirm && !state.acceptPartial) b.push(p.counts.confirm + ' اسم قريب غير معتمد لن يُدخل');
     if (p.counts.missing) b.push(p.counts.missing + ' طالب في البوابة ليس في الملف');
     if (p.counts.empty) b.push(p.counts.empty + ' طالب درجته فارغة في الملف');
     return b;
@@ -997,7 +1148,9 @@
     if (!state.file || !state.sheetName) { state.an = state.st = state.excelRows = state.plan = null; return; }
     const sh = state.file.sheets[state.sheetName];
     state.an = C.analyze(sh.aoa, { portalMax: state.scan && state.scan.max });
-    if (!state.st) state.st = C.defaultSettings(state.an);
+    // إعدادات الأعمدة المحفوظة تخص نسخة الأداة والدرجة العظمى التي حُفظت معها فقط
+    const stKey = VER + '|' + (state.scan && state.scan.max);
+    if (!state.st || state.st.key !== stKey) state.st = Object.assign(C.defaultSettings(state.an), { key: stKey });
     recompute();
   }
   function recompute() {
@@ -1091,7 +1244,7 @@
     if (a === 'open') { state.open = true; store.set({ [K_UI]: { open: true, side: state.side } }); return render(); }
     if (a === 'close') { state.open = false; store.set({ [K_UI]: { open: false, side: state.side } }); return render(); }
     if (a === 'side') { state.side = state.side === 'left' ? 'right' : 'left'; store.set({ [K_UI]: { open: true, side: state.side } }); return render(); }
-    if (a === 'rescan') { clearMarks(); state.scan = scanPage(); if (state.file) recompute(); return render(); }
+    if (a === 'rescan') { clearMarks(); state.scan = scanPage(); if (state.file) rebuild(); return render(); }
     if (a === 'clearfile') { state.file = null; state.st = null; state.plan = null; state.result = null; clearMarks(); store.del(K_FILE); return render(); }
     if (a === 'cols') { state.showCols = !state.showCols; return render(); }
     if (a === 'fill') return doFillClick();
