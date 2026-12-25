@@ -739,7 +739,37 @@
     return toLatin(s);
   }
 
-  const api = { toLatin, cleanText, normName, normNumber, parseScore, parseHeaderMax, analyze, defaultSettings,
+  // مسميات الاختبار تختلف بين القائمة والجدول («امتحان نهاية الفصل الدراسي الأول» يظهر «اختبار»)، فنقارن بالمعنى لا بالنص
+  const EXAM_WORDS = [
+    [/^(اختبار|اختبارات|امتحان|امتحانات|exam|exams|test|tests)$/, 'exam'],
+    [/^(نهايه|نهائي|نهائيه|ختامي|ختاميه|final)$/, 'final'],
+    [/^(منتصف|نصف|نصفي|نصفيه|mid|midterm)$/, 'mid'],
+    [/^(قصير|قصيره|quiz)$/, 'short'],
+    [/^(اول|اولي|1|first)$/, '1'],
+    [/^(ثاني|ثانيه|2|second)$/, '2'],
+  ];
+  const EXAM_NOISE = /^(درجه|درجات|علامه|علامات|فصل|دراسي|دراسيه|ماده|في|من|semester|term|mark|marks|the|of)$/;
+  function examTokens(v) {
+    const words = toLatin(v).toLowerCase().normalize('NFKC').replace(/[\u064B-\u065F\u0670\u0640\u0300-\u036f]/g, '')
+      .replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').split(/[^0-9a-z\u0621-\u064a]+/).filter(Boolean);
+    const out = new Set();
+    for (let w of words) {
+      w = w.replace(/^لل(?=..)/, '').replace(/^[وب]?ال(?=...)/, '');
+      if (EXAM_NOISE.test(w)) continue;
+      const k = EXAM_WORDS.find(x => x[0].test(w));
+      out.add(k ? k[1] : w);
+    }
+    return out;
+  }
+  // متوافقان إذا كان أحد المسميين اختصاراً للآخر؛ «اختبار قصير» مع «امتحان نهاية الفصل» يبقى مختلفاً
+  function sameExam(a, b) {
+    const A = examTokens(a), B = examTokens(b);
+    if (!A.size || !B.size) return true;
+    const [s, l] = A.size <= B.size ? [A, B] : [B, A];
+    return [...s].every(t => l.has(t));
+  }
+
+  const api = { sameExam, toLatin, cleanText, normName, normNumber, parseScore, parseHeaderMax, analyze, defaultSettings,
     compute, plan, fillable, nameRelation, crossMatch, crossAlign, soundSim, latinTokens, formatValue, colLetter, r2 };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.RasdCore = api;
@@ -770,7 +800,7 @@
   if (!C || !isMarksPage()) return;
   window.__rasdLoaded = true;
 
-  const VER = '1.2.0';
+  const VER = '1.2.1';
   const TTL = 12 * 3600 * 1000;
   const K_FILE = 'rasd_file', K_FILL = 'rasd_fill', K_UI = 'rasd_ui';
   const store = {
@@ -831,7 +861,7 @@
         grade: selText('SchoolFilterCtrl1_ddlGrades'), term: selText('ddlTerm'),
       },
       gridLabels: [...labels],
-      examMismatch: labels.size > 0 && exam && ![...labels].some(l => l.includes(exam) || exam.includes(l)),
+      examMismatch: labels.size > 0 && exam && ![...labels].some(l => l.includes(exam) || exam.includes(l) || C.sameExam(l, exam)),
       max: maxes.size === 1 ? [...maxes][0] : null,
       pages: pageSel ? pageSel.options.length : 1,
       perPage: perPage ? perPage.value : null,
