@@ -672,14 +672,14 @@
           else if (cm.s) {
             s = cm.s; row.matchType = cm.sure ? 'name' : 'partial';
             if (!cm.sure) { row.needsConfirm = true; warn('الاسم قريب لكنه غير مطابق تماماً. تأكد أن ' + er.name + ' هو ' + s.name); }
-          } else err('لم أجد طالباً في صفحة البوابة يطابق هذا الاسم');
+          } else { row.notFound = true; err('ليس ضمن الطلاب المعروضين الآن في صفحة البوابة (' + students.length + ')'); }
         } else if (k) {
           const bm = bestByName(er.name, students);
           if (bm.s) {
             s = bm.s; row.matchType = bm.exact ? 'name' : 'partial';
             if (!bm.exact) warn('طُوبق مع اسم البوابة: ' + s.name);
           } else if (bm.ambiguous) err('الاسم يطابق أكثر من طالب: ' + bm.ambiguous.map(x => x.name).join('، '));
-          else err('الطالب غير موجود في صفحة البوابة الحالية');
+          else { row.notFound = true; err('ليس ضمن الطلاب المعروضين الآن في صفحة البوابة (' + students.length + ')'); }
         } else err('لا يوجد اسم أو رقم للطالب في هذا الصف');
       }
       row.student = s;
@@ -800,7 +800,7 @@
   if (!C || !isMarksPage()) return;
   window.__rasdLoaded = true;
 
-  const VER = '1.2.1';
+  const VER = '1.2.2';
   const TTL = 12 * 3600 * 1000;
   const K_FILE = 'rasd_file', K_FILL = 'rasd_fill', K_UI = 'rasd_ui';
   const store = {
@@ -849,13 +849,13 @@
       s.inputs.push({ key: inp.id, label, max: max != null ? max : null, current: inp.value, disabled: inp.disabled || inp.readOnly });
     }
     const students = [...map.values()];
-    const pageSel = document.getElementById('ctl06_ddlCurrentPage');
-    const perPage = document.getElementById('ctl06_ddlItemsPerPage');
+    const pageSel = document.querySelector('select[id$="ddlCurrentPage"]');
+    const perPage = document.querySelector('select[id$="ddlItemsPerPage"]');
     const exam = selText('ddlExam');
     const maxes = new Set(students.flatMap(s => s.inputs.map(i => i.max)));
     const bodyText = document.body ? document.body.innerText : '';
     return {
-      students, problems,
+      students, problems, loading: document.readyState === 'loading',
       context: {
         subject: selText('ddlSubject'), exam, cls: selText('ddlClass'),
         grade: selText('SchoolFilterCtrl1_ddlGrades'), term: selText('ddlTerm'),
@@ -1000,7 +1000,7 @@
       if (!s.students.length) h += note('warn', 'لا يوجد جدول درجات ظاهر. اختر الصف والمادة والاختبار ثم اضغط «عرض» في البوابة.');
       if (s.problems.length) h += note('err', 'تعذّرت قراءة ' + s.problems.length + ' خانة في الصفحة، لن يتم الإدخال فيها.');
       if (s.examMismatch) h += note('warn', 'الاختبار المختار «' + esc(s.context.exam) + '» يختلف عن الجدول الظاهر «' + esc(s.gridLabels.join('، ')) + '». اضغط «عرض» أولاً.');
-      if (s.pages > 1) h += note('err', 'الطلاب موزّعون على ' + s.pages + ' صفحات. غيّر «عرض» أسفل الجدول إلى 50 حتى يظهر الجميع في صفحة واحدة.');
+      if (s.pages > 1) h += note('err', 'الطلاب موزّعون على ' + cnt(s.pages, 'صفحة واحدة', 'صفحتين', 'صفحات', 'صفحة') + '. غيّر «عرض» أسفل الجدول إلى 50 حتى يظهر الجميع في صفحة واحدة.');
       if (s.noGrace) h += note('warn', 'البوابة تقول: لا توجد فترة سماحية لإدخال الدرجات حالياً، فقد لا يُسمح بالحفظ.');
       h += '<button class="link" data-act="rescan">↻ إعادة قراءة الصفحة</button></div>';
     }
@@ -1133,10 +1133,14 @@
     if (!state.plan || !s) return '';
     const list = C.fillable(state.plan, state.acceptPartial);
     const bl = blockers();
-    const hardStop = s.pages > 1 || s.problems.length > 0 || s.examMismatch;
+    const hardStop = s.loading || s.pages > 1 || s.problems.length > 0 || s.examMismatch;
     const needAck = bl.length > 0;
     const can = list.length > 0 && !hardStop && (!needAck || state.ack) && !state.busy;
     let h = '<div class="actions">';
+    const lost = state.plan.rows.filter(r => r.notFound).length;
+    if (s.loading) h += note('warn', 'صفحة البوابة ما زالت تُحمَّل. قرأتُ ' + cnt(s.students.length, 'طالباً واحداً', 'طالبين', 'طلاب', 'طالباً') + ' حتى الآن، وستتحدث القائمة تلقائياً.');
+    else if (s.pages > 1) h += note('err', 'الطلاب موزّعون على ' + cnt(s.pages, 'صفحة واحدة', 'صفحتين', 'صفحات', 'صفحة') + '. غيّر «عرض» أسفل جدول البوابة إلى 50 حتى يظهر الجميع.');
+    else if (lost) h += note('warn', 'في صفحة البوابة الآن ' + cnt(s.students.length, 'طالب واحد', 'طالبان', 'طلاب', 'طالباً') + '، وفي ملفك ' + state.plan.rows.length + '. إن كان الباقون في صفحة أخرى من الجدول فاعرضهم معاً. <button class="link" data-act="rescan">↻ إعادة قراءة الصفحة</button>');
     if (needAck && list.length && !hardStop) {
       h += '<label class="ack"><input type="checkbox" data-ack' + (state.ack ? ' checked' : '') + '><span>انتبه: ' + bl.join('، ') + '. أريد إدخال الدرجات الصحيحة فقط.</span></label>';
     }
@@ -1326,6 +1330,36 @@
     if (f) loadFile(f);
   });
 
+  /* ============ متابعة الصفحة ============
+     الجدول قد يكتمل بعد فتح اللوحة (اتصال بطيء) أو يتبدّل بلا إعادة تحميل، فنعيد القراءة كلما تغيّر الطلاب */
+  const pageKey = s => [s.fingerprint, s.pages, s.loading, s.problems.length, s.max, s.examMismatch].join('#');
+  function refreshScan() {
+    if (state.busy || !state.scan) return;
+    const s = scanPage();
+    if (pageKey(s) === pageKey(state.scan)) return;
+    const sameStudents = s.fingerprint === state.scan.fingerprint;
+    state.scan = s;
+    if (state.file && !(sameStudents && state.result)) {
+      if (state.autoSheet) {
+        const best = pickBestSheet();
+        if (best !== state.sheetName) { state.sheetName = best; state.st = null; state.autoSheet = 'تم اختيار «' + best + '» تلقائياً'; }
+      }
+      rebuild();
+    }
+    const top = (shadow.querySelector('.body') || {}).scrollTop;
+    render();
+    const body = shadow.querySelector('.body');
+    if (body && top) body.scrollTop = top;
+  }
+  function watchPage() {
+    let t = 0;
+    const later = () => { if (!t) t = setTimeout(() => { t = 0; refreshScan(); }, 400); };
+    new MutationObserver(later).observe(document.body || document.documentElement, { childList: true, subtree: true });
+    document.addEventListener('readystatechange', later);
+    window.addEventListener('load', later);
+    later();
+  }
+
   /* ============ البداية ============ */
   (async () => {
     state.scan = scanPage();
@@ -1341,6 +1375,7 @@
       state.postCheck = verify(lf.entries);
       state.lastEntries = lf.entries;
     }
+    watchPage();
     render();
   })();
   window.RasdOpen = () => { state.open = true; store.set({ [K_UI]: { open: true, side: state.side } }); render(); };
